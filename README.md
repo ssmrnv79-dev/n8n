@@ -1,280 +1,144 @@
-# Pinecone + n8n Workflows
+# RAG Ассистент (API Mode)
 
-Два workflow для работы с Pinecone векторной базой через n8n.
+## О проекте
+
+Консольный ИИ-ассистент на Python, который отвечает на вопросы по локальной базе знаний с помощью подхода RAG (Retrieval-Augmented Generation).
+Система находит релевантные фрагменты документов в векторной базе ChromaDB и передаёт их языковой модели OpenAI как контекст для генерации точного ответа.
+Главная идея — снижать стоимость обращения к API и время ответа за счёт кеширования: повторный вопрос возвращается из SQLite-кеша без новых запросов к модели.
+Проект демонстрирует полный цикл RAG-системы: загрузку документов, семантический chunking, построение векторного индекса, поиск по смыслу, генерацию ответа и оценку качества.
+Отдельный модуль считает метрики RAGAS (Faithfulness, Context Precision, Answer Relevancy), позволяя измерять качество ответов.
+Стек: Python 3.11, OpenAI API (`gpt-4o-mini`, `text-embedding-3-small`), ChromaDB, SQLite, RAGAS.
+Взаимодействие — через интерактивный консольный интерфейс с командами `stats` и `clear`.
 
 ## Структура проекта
 
 ```
-n8n/
-├── workflow1-pinecone-upload.json   # n8n workflow: загрузка текстов в Pinecone
-├── workflow2-pinecone-search.json   # n8n workflow: поиск по Pinecone
-├── upload_files_to_pinecone.py      # Python: загрузка .txt из data\ через webhook
-├── test_search_api.py               # Python: клиент для проверки поиска
-├── docker-compose.yml               # запуск n8n в Docker
-├── requirements.txt                 # зависимости Python (requests)
-├── .env.example                     # шаблон переменных окружения
-├── .gitignore                       # исключения для git (venv, .env, .idea)
-├── README.md                        # описание проекта (этот файл)
-├── ЗАПУСК.md                        # порядок запуска (Windows / PowerShell)
-├── index.json                       # описание индекса Pinecone (dimension: 1536)
-└── data/                            # исходные текстовые документы
-    ├── doc1.txt
-    ├── doc2.txt
-    └── example.txt
+assistant/
+├── app.py                 # CLI-приложение
+├── rag_pipeline.py        # RAG-оркестратор
+├── vector_store.py        # ChromaDB + эмбеддинги + chunking
+├── cache.py               # SQLite-кеш
+├── evaluate_ragas.py      # Оценка через RAGAS
+├── requirements.txt       # Зависимости
+├── data/
+│   └── docs.txt           # База знаний
+├── chroma_db/             # (генерируется) векторная БД ChromaDB
+├── api_rag_cache.db       # (генерируется) кеш ответов
+└── .env                   # Ключи API (не коммитить!)
 ```
 
-## Файлы
+## Возможности
 
-- `workflow1-pinecone-upload.json` - Загрузка текстов в Pinecone
-- `workflow2-pinecone-search.json` - Поиск по Pinecone
-- `upload_files_to_pinecone.py` - Python скрипт для загрузки файлов из `data\`
-- `test_search_api.py` - Python клиент для тестирования поиска
+- **Поиск по смыслу** — векторный поиск релевантных фрагментов в ChromaDB (косинусная близость).
+- **Умный chunking** — разбиение документов по абзацам и предложениям с перекрытием (overlap), чтобы не терять контекст на границах.
+- **Генерация ответа** — через OpenAI Chat Completions (`gpt-4o-mini`) строго по найденному контексту.
+- **Кеш ответов** — SQLite-кеш по хэшу вопроса: повторные запросы не тратят токены API.
+- **CLI-интерфейс** — интерактивный диалог, команды `stats` и `clear`.
+- **Оценка качества** — расчёт метрик RAGAS (Faithfulness, Context Precision, Answer Relevancy).
+
+## Архитектура
+
+Поток обработки запроса:
+
+```
+Вопрос
+  │
+  ▼
+[Кеш (SQLite)] ─── есть ответ? ──► вернуть из кеша
+  │ нет
+  ▼
+[Эмбеддинг вопроса (OpenAI)] → [Поиск в ChromaDB] → топ-K релевантных чанков
+  │
+  ▼
+[Формирование промпта с контекстом] → [LLM (gpt-4o-mini)] → Ответ
+  │
+  ▼
+[Сохранение в кеш] → выдача пользователю
+```
+
+### Модули
+
+| Файл | Назначение |
+|------|------------|
+| [app.py](app.py) | Консольное приложение: ввод вопросов, вывод ответов, команды `stats`/`clear`. |
+| [rag_pipeline.py](rag_pipeline.py) | Оркестратор RAG: кеш → поиск → промпт → LLM → кеш. Класс `RAGPipeline`. |
+| [vector_store.py](vector_store.py) | ChromaDB + создание эмбеддингов через OpenAI. Chunking и поиск. Класс `VectorStore`. |
+| [cache.py](cache.py) | SQLite-кеш пар «вопрос–ответ» по хэшу (SHA-256). Класс `RAGCache`. |
+| [evaluate_ragas.py](evaluate_ragas.py) | Оценка качества системы метриками RAGAS 0.4.x. |
+| [data/docs.txt](data/docs.txt) | База знаний: текстовые документы по ML/NLP/RAG (разделены пустыми строками). |
+
+## Требования
+
+- **Python 3.11**
+- **Ключ OpenAI API** (`OPENAI_API_KEY`)
+
+## Установка
+
+Windows (PowerShell):
+
+```powershell
+# 1. Создать и активировать виртуальное окружение
+py -3.11 -m venv venv
+.\venv\Scripts\activate
+
+# 2. Установить зависимости
+pip install -r requirements.txt
+```
 
 ## Настройка
 
-### 1. Запустите n8n
+Создайте файл `.env` в корне проекта:
 
-> Все команды ниже — для Windows (PowerShell).
+```env
+OPENAI_API_KEY=sk-...ваш-ключ...
+```
+
+> Файл `.env` не должен попадать в систему контроля версий — добавьте его в `.gitignore`.
+
+## Запуск
+
+Запуск интерактивного ассистента:
 
 ```powershell
-docker compose up -d
+python app.py
 ```
 
-n8n будет доступен по адресу: http://localhost:5678
+При первом запуске приложение:
+1. создаёт коллекцию в ChromaDB (`./chroma_db/`);
+2. разбивает `data/docs.txt` на чанки и строит эмбеддинги;
+3. открывает кеш `api_rag_cache.db`.
 
-### 2. Импортируйте workflows
+Доступные команды в диалоге:
 
-1. Откройте n8n: http://localhost:5678
-2. Импортируйте `workflow1-pinecone-upload.json`
-3. Импортируйте `workflow2-pinecone-search.json`
+- `stats` — статистика векторного хранилища, кеша и модели;
+- `clear` — очистка кеша;
+- `exit` / `quit` / `q` — выход.
 
-### 3. Настройте Credentials
-
-#### OpenAI API Credentials
-- Тип: **HTTP Header Auth**
-- Header Name: `Authorization`
-- Header Value: `Bearer YOUR_OPENAI_API_KEY`
-- Используется в узлах: "Get Embeddings" (оба workflow)
-
-#### Pinecone API Credentials
-- Тип: **HTTP Header Auth**
-- Header Name: `Api-Key`
-- Header Value: `YOUR_PINECONE_API_KEY`
-- Используется в узлах: "Upsert to Pinecone" и "Query Pinecone"
-
-### 4. Настройте Environment Variables
-
-В настройках n8n или в `docker-compose.yml` добавьте:
-
-```yaml
-environment:
-  - PINECONE_ENDPOINT=https://your-index.svc.region.pinecone.io
-```
-
-Или установите в настройках n8n: Settings → Environment Variables
-
-### 5. Активируйте workflows
-
-В каждом workflow нажмите кнопку **"Active"** в правом верхнем углу.
-
-## Использование
-
-### Workflow 1: Загрузка данных
-
-**Вариант 1: Через Python скрипт (рекомендуется)**
-
-1. Поместите `.txt` файлы в директорию `data\`
-2. Запустите скрипт:
+## Оценка качества (RAGAS)
 
 ```powershell
-python upload_files_to_pinecone.py
+python evaluate_ragas.py
 ```
 
-Или с переменными окружения (PowerShell):
+Скрипт прогоняет список тестовых вопросов через пайплайн и считает средние метрики:
 
-```powershell
-$env:DATA_DIR = ".\data"
-$env:N8N_UPLOAD_WEBHOOK_URL = "http://localhost:5678/webhook/pinecone-upload"
-$env:PINECONE_NAMESPACE = "my-namespace"
-python upload_files_to_pinecone.py
-```
+- **Faithfulness** — насколько ответ опирается на найденный контекст;
+- **Context Precision** — точность извлечённого контекста;
+- **Answer Relevancy** — релевантность ответа вопросу.
 
-**Вариант 2: Через API напрямую**
+## Технологии
 
-```powershell
-$body = @{
-  files = @(
-    @{ fileName = "document1.txt"; text = "Содержимое первого документа..." },
-    @{ fileName = "document2.txt"; text = "Содержимое второго документа..." }
-  )
-  namespace = "default"
-} | ConvertTo-Json -Depth 5
+- **Python 3.11**
+- **OpenAI API** — `gpt-4o-mini` (генерация), `text-embedding-3-small` (эмбеддинги)
+- **ChromaDB** — векторное хранилище с персистентностью
+- **SQLite** — кеш ответов
+- **RAGAS 0.4.x** — оценка качества
+- **python-dotenv** — конфигурация окружения
 
-Invoke-RestMethod -Method Post -Uri "http://localhost:5678/webhook/pinecone-upload" `
-  -ContentType "application/json" -Body $body
-```
+## Замечания и рекомендации
 
-**Формат запроса:**
-```json
-{
-  "files": [
-    {
-      "fileName": "document1.txt",
-      "text": "Текст документа..."
-    }
-  ],
-  "namespace": "default"
-}
-```
-
-**Ответ:**
-```json
-{
-  "status": "success",
-  "totalFiles": 2,
-  "totalUpserted": 150,
-  "fileResults": [
-    {"fileIndex": 1, "upserted": 75},
-    {"fileIndex": 2, "upserted": 75}
-  ]
-}
-```
-
-### Workflow 2: Поиск
-
-**Через Python клиент:**
-
-```powershell
-python test_search_api.py
-```
-
-**Через API:**
-
-```powershell
-$body = @{
-  query = "ваш поисковый запрос"
-  namespace = "default"
-} | ConvertTo-Json
-
-Invoke-RestMethod -Method Post -Uri "http://localhost:5678/webhook/pinecone-search" `
-  -ContentType "application/json" -Body $body
-```
-
-**Формат запроса:**
-```json
-{
-  "query": "текст запроса",
-  "namespace": "default"
-}
-```
-
-**Ответ:**
-```json
-[
-  {
-    "text": "найденный текст чанка",
-    "score": 0.95,
-    "source": "document1",
-    "chunk_index": 0,
-    "id": "chunk_document1_1234567890_0"
-  }
-]
-```
-
-## Настройки
-
-### Параметры чанков
-
-В узле "Chunk Text" можно настроить:
-- `chunkSize` - размер чанка (по умолчанию 600 символов)
-- `overlap` - перекрытие между чанками (по умолчанию 100 символов)
-
-### Модель embeddings
-
-В узлах "Get Embeddings":
-- Модель: `text-embedding-3-large`
-- Размерность: `1536` (соответствует вашему Pinecone индексу — см. `index.json`)
-
-### Количество результатов поиска
-
-В workflow 2, узел "Query Pinecone":
-- `topK` - количество результатов (по умолчанию 5)
-
-## Troubleshooting
-
-### "Cannot find module 'fs'"
-Используйте webhook вариант (текущая версия) вместо executeCommand.
-
-### "Blocks are not connected"
-1. Закройте workflow в n8n
-2. Удалите старый workflow
-3. Импортируйте заново
-4. Обновите страницу (F5)
-
-### Docker pull висит
-```powershell
-docker compose down
-docker pull n8nio/n8n:latest
-docker compose up -d
-```
-
-## Структура workflows
-
-### Workflow 1 (Upload)
-```
-Webhook → Parse Input → Chunk Text → Prepare Batch → 
-Get Embeddings → Format for Pinecone → Upsert to Pinecone → 
-Aggregate Results → Respond to Webhook
-```
-
-### Workflow 2 (Search)
-```
-Webhook → Process Query → Get Query Embedding → 
-Query Pinecone → Format Results → Respond to Webhook
-```
-
-## Примеры использования
-
-### Загрузка документации проекта
-
-```python
-import os
-import requests
-
-files_data = []
-for filename in os.listdir('./docs'):
-    if filename.endswith('.txt'):
-        with open(f'./docs/{filename}', 'r') as f:
-            files_data.append({
-                'fileName': filename,
-                'text': f.read()
-            })
-
-response = requests.post(
-    'http://localhost:5678/webhook/pinecone-upload',
-    json={'files': files_data, 'namespace': 'documentation'}
-)
-print(response.json())
-```
-
-### Поиск по документации
-
-```python
-import requests
-
-response = requests.post(
-    'http://localhost:5678/webhook/pinecone-search',
-    json={'query': 'How to install?', 'namespace': 'documentation'}
-)
-
-for result in response.json():
-    print(f"Score: {result['score']:.4f}")
-    print(f"Source: {result['source']}")
-    print(f"Text: {result['text'][:200]}...")
-    print('-' * 80)
-```
-
-## Лицензия
-
-MIT
-
+- **Безопасность**: ключи в `.env` — реальные. Рекомендуется отозвать/ротировать их и не хранить в репозитории.
+- **Дублирование окружений**: в проекте присутствуют две папки виртуальных окружений (`.venv` и `venv`) — стоит оставить одну.
+- **Неиспользуемые зависимости**: `sentence-transformers`, `tiktoken`, `pysbd` в `requirements.txt` не используются напрямую (эмбеддинги идут через OpenAI) и заметно утяжеляют установку.
+- **Батчинг эмбеддингов**: сейчас эмбеддинги считаются по одному чанку в цикле — для больших баз знаний стоит перейти на пакетную обработку.
+- **Ground truth в оценке**: в `evaluate_ragas.py` эталон формируется из ответа самой модели (`result["answer"][:100]`), что делает метрику Context Precision условной. Для честной оценки нужен независимый набор эталонных ответов.
